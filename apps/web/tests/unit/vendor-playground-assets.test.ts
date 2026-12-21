@@ -129,6 +129,7 @@ interface Scenario {
   curlFails?: number; // the HTTP status the attestation URL answers with
   failManifestCopy?: boolean;
   noCurl?: boolean; // there is no curl on PATH
+  npm12?: boolean; // npm 12's JSON: `npm pack` an object keyed by package name, `npm view` its answer wrapped in an array
 }
 
 interface Slot {
@@ -236,10 +237,13 @@ function makeHarness() {
   function answer({ design = designRelease(), font = fontRelease(), attestations = LISTED, attested, bundle, ...faults }: Scenario = {}): void {
     mkdirSync(data, { recursive: true });
     const sha512 = createHash("sha512").update(readFileSync(design.tarball)).digest("hex");
-    const packed = (release: Release) => `${JSON.stringify([{ version: release.version, integrity: release.integrity, filename: basename(release.tarball) }])}\n`;
-    slot("view", { out: attestations ? `${JSON.stringify(attestations, null, 2)}\n` : undefined });
-    slot(DESIGN_SLOT, { out: packed(design), tarball: design.tarball });
-    slot("pack-font", font ? { out: packed(font), tarball: font.tarball } : { out: npmError("E404", `404 Not Found - GET https://registry.npmjs.org/${FONT_PACKAGE}`), status: 1 });
+    const packed = (name: string, release: Release) => {
+      const entry = { version: release.version, integrity: release.integrity, filename: basename(release.tarball) };
+      return `${JSON.stringify(faults.npm12 ? { [name]: entry } : [entry])}\n`;
+    };
+    slot("view", { out: attestations ? `${JSON.stringify(faults.npm12 ? [attestations] : attestations, null, 2)}\n` : undefined });
+    slot(DESIGN_SLOT, { out: packed(DESIGN_PACKAGE, design), tarball: design.tarball });
+    slot("pack-font", font ? { out: packed(FONT_PACKAGE, font), tarball: font.tarball } : { out: npmError("E404", `404 Not Found - GET https://registry.npmjs.org/${FONT_PACKAGE}`), status: 1 });
     for (const key of ["https-proxy", "proxy", "noproxy"]) slot(`config-${key}`, configAnswer(key, faults));
     slot("curl", { out: typeof bundle === "string" ? bundle : JSON.stringify(bundle ?? bundleFor(sha512, attested)) });
     if (faults.fontOffline) slot("pack-font", { out: npmError("ENOTFOUND", NO_SUCH_HOST), status: 1 });
@@ -343,6 +347,17 @@ describe.concurrent("what a run vendors, and what it records", () => {
     });
     expect(existsSync(join(h.vendorDir, "runtime", "index.js"))).toBe(true);
     expect(existsSync(join(h.vendorDir, "fonts", "jetbrains-mono-latin-wght-normal.woff2"))).toBe(true);
+  });
+
+  check("reads npm 12's JSON as it reads npm 11's: `npm pack` keyed by package name, `npm view` wrapped in an array", async (h) => {
+    h.answer({ npm12: true });
+    const run = await h.vendor();
+    expect(run.status, run.stderr).toBe(0);
+    expect(h.manifest()).toMatchObject({
+      [DESIGN_PACKAGE]: "9.9.9",
+      [FONT_PACKAGE]: "5.2.8",
+      integrity: { [DESIGN_PACKAGE]: "sha512-design", [FONT_PACKAGE]: "sha512-font" },
+    });
   });
 
   check("swaps the new copy in whole: nothing of the previous one is left, and nothing else is left beside it", async (h) => {

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { vol } from "memfs";
+import { dirname } from "node:path";
 import type { RegistryItem } from "@seedr/shared";
 
 const PROJECT_A = "/project-a";
@@ -44,6 +45,7 @@ const OFFICIAL = "claude-plugins-official";
 const COPILOT_SETTINGS = `${HOME}/.copilot/settings.json`;
 const COPILOT_PLUGINS_DIR = `${HOME}/.copilot/installed-plugins`;
 const COPILOT_HOOKS = `${HOME}/.copilot/hooks/my-plugin/hooks.json`;
+const COPILOT_CACHE_PATH = `${COPILOT_PLUGINS_DIR}/${MARKETPLACE}/my-plugin`;
 const CODEX_CONFIG = `${HOME}/.codex/config.toml`;
 const CODEX_CACHE_DIR = `${HOME}/.codex/plugins/cache`;
 const OPENCODE_PROJECT_CONFIG = `${PROJECT}/opencode.json`;
@@ -112,10 +114,13 @@ async function serveDownload(pluginJson: Record<string, unknown> | string): Prom
   });
 }
 
-/**
- * Like `serveDownload`, plus the `hooks/hooks-copilot.json` a plugin ships for
- * the Copilot hooks Copilot will not run from a plugin (copilot-cli#2540).
- */
+/** Writes ~/.copilot/hooks/my-plugin/hooks.json with one preToolUse command. */
+function writeHooksFile(bash: string): void {
+  vol.mkdirSync(dirname(COPILOT_HOOKS), { recursive: true });
+  vol.writeFileSync(COPILOT_HOOKS, JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: "command", bash }] } }));
+}
+
+/** Like `serveDownload`, plus the `hooks/hooks-copilot.json` a plugin ships for Copilot. */
 async function serveDownloadWithCopilotHooks(): Promise<void> {
   const { fetchItemToDestination } = await import("../config/registry.js");
   vi.mocked(fetchItemToDestination).mockImplementation(async (_item: RegistryItem, dest: string) => {
@@ -192,25 +197,10 @@ describe("plugin handler", () => {
       expect(vol.existsSync(CACHE_DIR)).toBe(false);
     });
 
-    // Copilot does not run a plugin's own hooks (copilot-cli#2540), so a plugin
-    // that ships them in Copilot's schema gets them copied to the one place
-    // Copilot does read. `${PLUGIN_ROOT}` is resolved here because the file
-    // cannot know where it will land.
-    it("plants a plugin's Copilot hooks with ${PLUGIN_ROOT} resolved", async () => {
+    // Copilot runs a plugin's own hooks, so a copy in ~/.copilot/hooks/ would
+    // run each hook a second time.
+    it("plants no copy of a plugin's Copilot hooks", async () => {
       await serveDownloadWithCopilotHooks();
-      const { installPlugin } = await import("./plugin.js");
-
-      await installPlugin(pluginItem(), ["copilot"], "project", "copy", true, PROJECT);
-
-      const cachePath = `${COPILOT_PLUGINS_DIR}/${MARKETPLACE}/my-plugin`;
-      const planted = readJsonFile(COPILOT_HOOKS);
-      expect(planted.version).toBe(1);
-      expect(planted.hooks.preToolUse[0].bash).toBe(`python3 "${cachePath}/hooks/guard.py" copilot`);
-      expect(JSON.stringify(planted)).not.toContain("PLUGIN_ROOT");
-    });
-
-    it("plants nothing when the plugin ships no Copilot hooks", async () => {
-      await serveDownload({ name: "my-plugin", version: "2.1.0" });
       const { installPlugin } = await import("./plugin.js");
 
       await installPlugin(pluginItem(), ["copilot"], "project", "copy", true, PROJECT);
@@ -218,22 +208,34 @@ describe("plugin handler", () => {
       expect(vol.existsSync(COPILOT_HOOKS)).toBe(false);
     });
 
-    it("is Copilot's alone — a Claude install plants no Copilot hooks", async () => {
+    it("removes the hooks copy that an earlier seedr planted", async () => {
       await serveDownloadWithCopilotHooks();
       const { installPlugin } = await import("./plugin.js");
+      writeHooksFile(`python3 "${COPILOT_CACHE_PATH}/hooks/guard.py" copilot`);
 
-      await installPlugin(pluginItem(), ["claude"], "project", "copy", true, PROJECT);
+      await installPlugin(pluginItem(), ["copilot"], "project", "copy", true, PROJECT);
 
       expect(vol.existsSync(COPILOT_HOOKS)).toBe(false);
+    });
+
+    it("keeps a hooks file that does not point into the plugin's tree", async () => {
+      await serveDownloadWithCopilotHooks();
+      const { installPlugin, uninstallPlugin } = await import("./plugin.js");
+      writeHooksFile("bash /home/me/my-own-hook.sh");
+
+      await installPlugin(pluginItem(), ["copilot"], "project", "copy", true, PROJECT);
+      expect(await uninstallPlugin("my-plugin", "copilot", "project", PROJECT)).toBe(true);
+
+      expect(vol.existsSync(COPILOT_HOOKS)).toBe(true);
     });
 
     // A hooks.json outliving its tree runs a script that is no longer there,
     // and Copilot reports a failing preToolUse as a denial of every tool call.
-    it("takes the hooks away with the plugin", async () => {
+    it("takes an earlier seedr's hooks copy away with the plugin", async () => {
       await serveDownloadWithCopilotHooks();
       const { installPlugin, uninstallPlugin } = await import("./plugin.js");
       await installPlugin(pluginItem(), ["copilot"], "project", "copy", true, PROJECT);
-      expect(vol.existsSync(COPILOT_HOOKS)).toBe(true);
+      writeHooksFile(`python3 "${COPILOT_CACHE_PATH}/hooks/guard.py" copilot`);
 
       expect(await uninstallPlugin("my-plugin", "copilot", "project", PROJECT)).toBe(true);
 

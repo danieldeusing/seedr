@@ -122,9 +122,12 @@ function npm(positional, extra = []) {
   }
 }
 
-/** `npm pack`s one registry spec; npm checks the tarball against the registry's integrity. Nothing is extracted yet. */
+/**
+ * `npm pack`s one registry spec; npm checks the tarball against the registry's integrity. Nothing is extracted yet.
+ * npm 11 and older print a JSON array, npm 12 an object keyed by package name; one spec gives one entry either way.
+ */
 function pack(spec, npmArgs = []) {
-  const packed = JSON.parse(npm(["pack", spec], ["--pack-destination", work, ...npmArgs]))[0];
+  const packed = Object.values(JSON.parse(npm(["pack", spec], ["--pack-destination", work, ...npmArgs])))[0];
   return { version: packed.version, integrity: packed.integrity, file: join(work, packed.filename) };
 }
 
@@ -210,8 +213,8 @@ function assertProvenance(spec, file) {
       `${spec} is refused: ${why}. The playgrounds run this package's JavaScript on the site's own origin, ` +
         "so only what the release workflow of danieldeusing-design built is vendored."
     );
-  // For a release with no attestation, npm prints nothing at all.
-  const listed = parse(npm(["view", spec, "dist.attestations"], ["--min-release-age=0"]).trim());
+  // For a release with no attestation, npm prints nothing at all. npm 12 wraps the answer for the one version in an array.
+  const listed = [parse(npm(["view", spec, "dist.attestations"], ["--min-release-age=0"]).trim())].flat()[0];
   if (listed?.provenance?.predicateType !== SLSA) throw refuse("the npm registry lists no provenance attestation for it");
   if (!String(listed.url).startsWith("https://")) throw refuse("its provenance attestation is not served over https");
   const statement = slsaStatement(attestationsAt(listed.url, spec));

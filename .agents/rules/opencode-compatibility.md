@@ -1,3 +1,10 @@
+---
+paths:
+  - registry/**/item.json
+  - packages/registry-ops/src/agents.ts
+  - docs/verification.md
+---
+
 # Checking OpenCode compatibility
 
 `AGENT_COMPATIBILITY` in `packages/registry-ops/src/agents.ts` says which agents

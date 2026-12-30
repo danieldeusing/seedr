@@ -1,3 +1,9 @@
+---
+paths:
+  - registry/**/item.json
+  - scripts/sync/tldr.ts
+---
+
 # Registry Item Descriptions
 
 Every `item.json` has two description fields. Both are mandatory for all registry items.
